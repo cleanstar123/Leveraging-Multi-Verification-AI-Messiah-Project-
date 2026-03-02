@@ -12,26 +12,45 @@ function extractCode(text) {
     return match ? match[1].trim() : text.trim();
 }
 
-function hasFunctionOnly(code) {
+function detectLanguage(code) {
+    return /\b(def\s+\w+|import\s+\w)/.test(code) ? "python" : "javascript";
+}
+
+function extractFunction(code) {
+    const lang = detectLanguage(code);
+
+    let nameMatch;
+    if (lang === "python") {
+        nameMatch = code.match(/def\s+(\w+)\s*\(([^)]*)\)/);
+    } else {
+        nameMatch = code.match(/function\s+(\w+)\s*\(([^)]*)\)/)
+            || code.match(/const\s+(\w+)\s*=\s*(?:\(([^)]*)\)|(\w+))\s*=>/);
+    }
+    if (!nameMatch) return null;
+
+    const name = nameMatch[1];
+    const params = (nameMatch[2] || "").split(",").filter((p) => p.trim()).length;
+
+    return { name, params, lang };
+}
+
+function generateTestCall(code) {
+    const func = extractFunction(code);
+    if (!func) return null;
+
+    const defaultArgs = ["", "10", "10, 5"];
+    const args = defaultArgs[Math.min(func.params, 2)];
+
+    if (func.lang === "python") {
+        return `print(${func.name}(${args}))`;
+    }
+    return `console.log(${func.name}(${args}));`;
+}
+
+function needsTestCall(code) {
     const hasFunc = /function\s+\w+\s*\(|const\s+\w+\s*=|def\s+\w+\s*\(/.test(code);
     const hasOutput = /console\.log|print\s*\(/.test(code);
     return hasFunc && !hasOutput;
-}
-
-async function generateTestCall(code) {
-    const response = await openaiClient.chat.completions.create({
-        model: "gpt-4o-mini",
-        messages: [
-            {
-                role: "system",
-                content: `아래 코드의 함수를 테스트하는 호출 코드 한 줄만 작성해줘.
-print() 또는 console.log()로 결과를 출력하게 해줘.
-코드만 반환하고 설명은 쓰지 마.`,
-            },
-            { role: "user", content: code },
-        ],
-    });
-    return extractCode(response.choices[0].message.content);
 }
 
 function isValidOutput(output, code) {
@@ -58,11 +77,9 @@ export async function askBothCoding(question) {
     const openaiRaw = extractCode(openaiRes.choices[0].message.content);
     const anthropicRaw = extractCode(anthropicRes.content[0].text);
 
-    // 함수 정의만 있으면 판단자에게 호출 코드 생성 요청
-    const [openaiCall, anthropicCall] = await Promise.all([
-        hasFunctionOnly(openaiRaw) ? generateTestCall(openaiRaw) : null,
-        hasFunctionOnly(anthropicRaw) ? generateTestCall(anthropicRaw) : null,
-    ]);
+    // 함수 정의만 있으면 호출 코드를 자동 생성해서 추가
+    const openaiCall = needsTestCall(openaiRaw) ? generateTestCall(openaiRaw) : null;
+    const anthropicCall = needsTestCall(anthropicRaw) ? generateTestCall(anthropicRaw) : null;
 
     const openaiCode = openaiCall ? `${openaiRaw}\n${openaiCall}` : openaiRaw;
     const anthropicCode = anthropicCall ? `${anthropicRaw}\n${anthropicCall}` : anthropicRaw;
